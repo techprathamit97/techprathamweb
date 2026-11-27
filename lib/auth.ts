@@ -179,6 +179,7 @@ export const RBAC_RULES: Record<string, RoleRule> = {
   trainer: {
     paths: [
       '/api/trainer/**',
+      '/api/upload/assignments/**',  // Trainers CAN attach files to assignments they create
       '/api/bbb/join/**',
       '/api/bbb/meetings/**',
       '/api/module-class/join/**',
@@ -187,11 +188,7 @@ export const RBAC_RULES: Record<string, RoleRule> = {
       '/api/attendance/meetings/**',
       '/api/attendance/summary/**'
     ],
-    excludedPaths: [
-      '/api/trainer/assignments/upload/**',  // Trainers CANNOT upload assignments for students
-      '/api/upload/assignments/**'           // Trainers CANNOT access assignment upload endpoints
-    ],
-    description: 'Trainers can access training-related APIs but cannot upload assignments'
+    description: 'Trainers can access training-related APIs, including attaching files to assignments'
   },
 
   // Student APIs - Specific access
@@ -221,12 +218,27 @@ export const RBAC_RULES: Record<string, RoleRule> = {
  */
 function matchesPath(requestPath: string, patterns: string[]): boolean {
   return patterns.some(pattern => {
-    // Convert wildcard pattern to regex
-    const regexPattern = pattern
-      .replace(/\*\*/g, '.*')  // ** matches any path segments
-      .replace(/\*/g, '[^/]*') // * matches any characters except /
-      .replace(/\?/g, '.');    // ? matches single character
-    
+    // A trailing "/**" should match the base path itself too (zero segments),
+    // e.g. "/api/upload/assignments/**" must match "/api/upload/assignments".
+    let pat = pattern;
+    let trailingAny = false;
+    if (pat.endsWith('/**')) {
+      pat = pat.slice(0, -3);
+      trailingAny = true;
+    }
+
+    // Convert remaining wildcards to regex, using a placeholder so the "*" we
+    // introduce for "**" isn't re-processed by the single-"*" replacement.
+    let regexPattern = pat
+      .replace(/\*\*/g, '\u0000')   // remaining ** -> placeholder
+      .replace(/\*/g, '[^/]*')      // * matches within a segment
+      .replace(/\u0000/g, '.*')     // placeholder -> any path segments
+      .replace(/\?/g, '.');         // ? matches single character
+
+    if (trailingAny) {
+      regexPattern += '(?:/.*)?';   // optional sub-path after the base
+    }
+
     const regex = new RegExp(`^${regexPattern}$`);
     return regex.test(requestPath);
   });

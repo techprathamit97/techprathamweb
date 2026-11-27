@@ -49,6 +49,40 @@ interface Assignment {
   createdAt: string;
 }
 
+// Build the Bearer token the protected /api/** routes expect. The token must
+// carry `studentId` because the server verifies the student by that field.
+const getStudentAuthToken = (): string | null => {
+  try {
+    const raw = localStorage.getItem('student');
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    const session = {
+      role: 'student',
+      studentId: s.studentId,
+      userId: s._id,
+      name: s.name,
+      email: s.email
+    };
+    return `Bearer ${encodeURIComponent(JSON.stringify(session))}`;
+  } catch {
+    return null;
+  }
+};
+
+// JSON requests: Authorization + Content-Type.
+const getStudentAuthHeaders = (): Record<string, string> => {
+  const token = getStudentAuthToken();
+  return token
+    ? { Authorization: token, 'Content-Type': 'application/json' }
+    : { 'Content-Type': 'application/json' };
+};
+
+// Multipart uploads: Authorization only — the browser sets the boundary.
+const getStudentAuthHeadersMultipart = (): Record<string, string> => {
+  const token = getStudentAuthToken();
+  return token ? { Authorization: token } : {};
+};
+
 const StudentAssignments = () => {
   const router = useRouter();
   const [assignments, setAssignments] = useState<Assignment[]>([]);
@@ -74,7 +108,9 @@ const StudentAssignments = () => {
   const fetchAssignments = async (studentId: string) => {
     setIsLoading(true);
     try {
-      const res = await fetch(`/api/student/assignments?studentId=${studentId}`);
+      const res = await fetch(`/api/student/assignments?studentId=${studentId}`, {
+        headers: getStudentAuthHeaders()
+      });
       const data = await res.json();
 
       if (res.ok) {
@@ -122,6 +158,7 @@ const StudentAssignments = () => {
 
       const uploadRes = await fetch('/api/upload/assignments', {
         method: 'POST',
+        headers: getStudentAuthHeadersMultipart(),
         body: formData,
       });
 
@@ -134,7 +171,7 @@ const StudentAssignments = () => {
       // Submit assignment
       const submitRes = await fetch('/api/student/assignments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getStudentAuthHeaders(),
         body: JSON.stringify({
           studentId: student.studentId,
           assignmentId: selectedAssignment._id,
@@ -370,8 +407,8 @@ const StudentAssignments = () => {
                       </div>
                     )}
 
-                    {/* Action Buttons */}
-                    {assignment.status === 'available' || assignment.status === 'overdue' ? (
+                    {/* Action Buttons — graded submissions are locked */}
+                    {assignment.status !== 'graded' ? (
                       <div className="mt-4 pt-4 border-t border-gray-200">
                         <Dialog open={isSubmitDialogOpen && selectedAssignment?._id === assignment._id} onOpenChange={(open) => {
                           setIsSubmitDialogOpen(open);
@@ -384,10 +421,10 @@ const StudentAssignments = () => {
                           <DialogTrigger asChild>
                             <Button className="bg-blue-600 hover:bg-blue-700">
                               <Upload className="h-4 w-4 mr-2" />
-                              Submit Assignment
+                              {assignment.status === 'submitted' ? 'Resubmit Assignment' : 'Submit Assignment'}
                             </Button>
                           </DialogTrigger>
-                          <DialogContent>
+                          <DialogContent className="max-h-[90vh] overflow-y-auto bg-white text-gray-900 border border-gray-200 shadow-xl">
                             <DialogHeader>
                               <DialogTitle>Submit: {assignment.title}</DialogTitle>
                             </DialogHeader>

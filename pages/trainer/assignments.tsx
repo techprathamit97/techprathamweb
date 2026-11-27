@@ -43,10 +43,12 @@ interface Assignment {
     fileType: string;
   }>;
   submissions: Array<{
+    _id: string;
     studentId: string;
     studentName: string;
     submittedAt: string;
     marks: number;
+    maxMarks?: number;
     feedback: string;
     status: string;
     fileUrl?: string;
@@ -61,6 +63,42 @@ interface Batch {
   courseTitle: string;
   studentCount: number;
 }
+
+// Build the Bearer token the protected /api/** routes expect. The token must
+// carry `trainerId` (the TRN code) because the server verifies the trainer by
+// that field; requests are otherwise identified by Mongo _id.
+const getTrainerAuthToken = (): string | null => {
+  try {
+    const raw = localStorage.getItem('trainer');
+    if (!raw) return null;
+    const t = JSON.parse(raw);
+    const session = {
+      role: 'trainer',
+      trainerId: t.trainerId,
+      userId: t._id,
+      name: t.name,
+      email: t.email
+    };
+    return `Bearer ${encodeURIComponent(JSON.stringify(session))}`;
+  } catch {
+    return null;
+  }
+};
+
+// JSON requests: Authorization + Content-Type.
+const getTrainerAuthHeaders = (): Record<string, string> => {
+  const token = getTrainerAuthToken();
+  return token
+    ? { Authorization: token, 'Content-Type': 'application/json' }
+    : { 'Content-Type': 'application/json' };
+};
+
+// Multipart uploads: Authorization only — let the browser set the
+// multipart/form-data boundary via Content-Type.
+const getTrainerAuthHeadersMultipart = (): Record<string, string> => {
+  const token = getTrainerAuthToken();
+  return token ? { Authorization: token } : {};
+};
 
 const TrainerAssignments = () => {
   const router = useRouter();
@@ -82,6 +120,9 @@ const TrainerAssignments = () => {
   });
   const [isUploading, setIsUploading] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<FileList | null>(null);
+  // Per-submission grading inputs, keyed by submission _id.
+  const [gradeInputs, setGradeInputs] = useState<Record<string, { score: string; feedback: string }>>({});
+  const [gradingId, setGradingId] = useState<string | null>(null);
 
   useEffect(() => {
     const storedData = localStorage.getItem('trainer');
@@ -92,13 +133,15 @@ const TrainerAssignments = () => {
 
     const trainer = JSON.parse(storedData);
     setTrainerData(trainer);
-    fetchAssignments(trainer.trainerId);
+    fetchAssignments(trainer._id);
   }, []);
 
   const fetchAssignments = async (trainerId: string) => {
     setIsLoading(true);
     try {
-      const res = await fetch(`/api/trainer/assignments?trainerId=${trainerId}`);
+      const res = await fetch(`/api/trainer/assignments?trainerId=${trainerId}`, {
+        headers: getTrainerAuthHeaders()
+      });
       const data = await res.json();
 
       if (res.ok) {
@@ -134,6 +177,7 @@ const TrainerAssignments = () => {
 
         const res = await fetch('/api/upload/assignments', {
           method: 'POST',
+          headers: getTrainerAuthHeadersMultipart(),
           body: formData,
         });
 
@@ -169,18 +213,23 @@ const TrainerAssignments = () => {
     try {
       let attachments = newAssignment.attachments;
 
-      // Upload files if selected
+      // Upload files if selected. Abort if any selected file failed to upload
+      // so we never create an assignment that's silently missing its attachment.
       if (selectedFiles && selectedFiles.length > 0) {
         attachments = await handleFileUpload(selectedFiles);
+        if (attachments.length < selectedFiles.length) {
+          toast.error('Some attachments failed to upload. Assignment was not created.');
+          return;
+        }
       }
 
       const res = await fetch('/api/trainer/assignments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getTrainerAuthHeaders(),
         body: JSON.stringify({
           ...newAssignment,
           attachments,
-          trainerId: trainerData.trainerId
+          trainerId: trainerData._id
         })
       });
 
@@ -198,7 +247,7 @@ const TrainerAssignments = () => {
           attachments: []
         });
         setSelectedFiles(null);
-        fetchAssignments(trainerData.trainerId);
+        fetchAssignments(trainerData._id);
       } else {
         toast.error(data.error || 'Failed to create assignment');
       }
@@ -211,6 +260,46 @@ const TrainerAssignments = () => {
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       setSelectedFiles(e.target.files);
+    }
+  };
+
+  const handleGradeSubmission = async (submissionId: string, maxMarks: number) => {
+    const input = gradeInputs[submissionId];
+    if (!input || input.score === '') {
+      toast.error('Please enter marks');
+      return;
+    }
+    const score = Number(input.score);
+    if (Number.isNaN(score) || score < 0 || score > maxMarks) {
+      toast.error(`Marks must be between 0 and ${maxMarks}`);
+      return;
+    }
+
+    setGradingId(submissionId);
+    try {
+      const res = await fetch('/api/trainer/assignments', {
+        method: 'PATCH',
+        headers: getTrainerAuthHeaders(),
+        body: JSON.stringify({
+          trainerId: trainerData._id,
+          submissionId,
+          score,
+          feedback: input.feedback || ''
+        })
+      });
+      const data = await res.json();
+
+      if (res.ok) {
+        toast.success('Submission graded');
+        fetchAssignments(trainerData._id);
+      } else {
+        toast.error(data.error || 'Failed to grade submission');
+      }
+    } catch (error) {
+      console.error('Grade submission error:', error);
+      toast.error('Failed to grade submission');
+    } finally {
+      setGradingId(null);
     }
   };
 
@@ -334,7 +423,7 @@ const TrainerAssignments = () => {
                     Create Assignment
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-md">
+                <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto bg-white text-gray-900 border border-gray-200 shadow-xl">
                   <DialogHeader>
                     <DialogTitle>Create New Assignment</DialogTitle>
                   </DialogHeader>
@@ -532,40 +621,96 @@ const TrainerAssignments = () => {
                     {assignment.submissions.length > 0 && (
                       <div className="mt-4 pt-4 border-t border-gray-200">
                         <h4 className="font-medium text-gray-900 mb-2">Submissions ({assignment.submissions.length})</h4>
-                        <div className="space-y-2">
-                          {assignment.submissions.slice(0, 5).map((submission, index) => (
-                            <div key={index} className="flex justify-between items-center text-sm p-2 bg-gray-50 rounded-md">
-                              <div className="flex-1">
-                                <span className="text-gray-700 font-medium">{submission.studentName}</span>
-                                {submission.fileUrl && (
-                                  <a
-                                    href={submission.fileUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="ml-2 text-blue-600 hover:underline text-xs flex items-center gap-1 inline"
-                                  >
-                                    <Download className="h-3 w-3" />
-                                    {submission.fileName || 'Download'}
-                                  </a>
+                        <div className="space-y-3">
+                          {assignment.submissions.map((submission, index) => {
+                            const isGraded = submission.status === 'graded';
+                            const max = submission.maxMarks || assignment.maxMarks;
+                            const input = gradeInputs[submission._id] || { score: '', feedback: '' };
+                            return (
+                              <div key={submission._id || index} className="text-sm p-3 bg-gray-50 rounded-md border border-gray-200">
+                                <div className="flex justify-between items-center flex-wrap gap-2">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-gray-900 font-medium">{submission.studentName || 'Unknown'}</span>
+                                    {submission.fileUrl && (
+                                      <a
+                                        href={submission.fileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-blue-600 hover:underline text-xs inline-flex items-center gap-1"
+                                      >
+                                        <Download className="h-3 w-3" />
+                                        {submission.fileName || 'Download'}
+                                      </a>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-gray-500 text-xs">
+                                      {submission.submittedAt ? new Date(submission.submittedAt).toLocaleDateString() : 'N/A'}
+                                    </span>
+                                    {isGraded && (
+                                      <Badge className="bg-green-100 text-green-700 border-green-200">
+                                        {submission.marks}/{max} · Graded
+                                      </Badge>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {isGraded ? (
+                                  submission.feedback ? (
+                                    <p className="text-gray-600 text-xs mt-2">
+                                      <span className="font-medium">Feedback:</span> {submission.feedback}
+                                    </p>
+                                  ) : null
+                                ) : (
+                                  <div className="flex items-end gap-2 mt-3 flex-wrap">
+                                    <div className="w-24">
+                                      <Label className="text-xs text-gray-600">Marks (/{max})</Label>
+                                      <Input
+                                        type="number"
+                                        min="0"
+                                        max={max}
+                                        value={input.score}
+                                        onChange={(e) =>
+                                          setGradeInputs(prev => ({
+                                            ...prev,
+                                            [submission._id]: { ...input, score: e.target.value }
+                                          }))
+                                        }
+                                        placeholder="0"
+                                        className="mt-1 h-9"
+                                      />
+                                    </div>
+                                    <div className="flex-1 min-w-[160px]">
+                                      <Label className="text-xs text-gray-600">Feedback (optional)</Label>
+                                      <Input
+                                        value={input.feedback}
+                                        onChange={(e) =>
+                                          setGradeInputs(prev => ({
+                                            ...prev,
+                                            [submission._id]: { ...input, feedback: e.target.value }
+                                          }))
+                                        }
+                                        placeholder="Add feedback"
+                                        className="mt-1 h-9"
+                                      />
+                                    </div>
+                                    <Button
+                                      type="button"
+                                      onClick={() => handleGradeSubmission(submission._id, max)}
+                                      disabled={gradingId === submission._id}
+                                      className="h-9 bg-green-600 hover:bg-green-700"
+                                    >
+                                      {gradingId === submission._id ? (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                      ) : (
+                                        'Save'
+                                      )}
+                                    </Button>
+                                  </div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-gray-600 text-xs">
-                                  {submission.submittedAt ? new Date(submission.submittedAt).toLocaleDateString() : 'N/A'}
-                                </span>
-                                {submission.marks !== undefined && submission.marks !== null && (
-                                  <Badge variant="outline">
-                                    {submission.marks}/{assignment.maxMarks}
-                                  </Badge>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                          {assignment.submissions.length > 5 && (
-                            <p className="text-gray-500 text-xs">
-                              +{assignment.submissions.length - 5} more submissions
-                            </p>
-                          )}
+                            );
+                          })}
                         </div>
                       </div>
                     )}

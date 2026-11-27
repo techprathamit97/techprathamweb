@@ -35,10 +35,13 @@ async function handleUpload(req: NextRequest, authContext: any) {
     const buffer = Buffer.from(bytes);
 
     // Generate unique filename with user identifier
-    const userPrefix = authContext.user.role === 'student' 
-      ? authContext.user.studentId 
-      : authContext.user.userId || 'admin';
-    
+    const userPrefix =
+      authContext.user.role === 'student'
+        ? authContext.user.studentId
+        : authContext.user.role === 'trainer'
+          ? authContext.user.trainerId
+          : authContext.user.userId || 'admin';
+
     const fileName = `${Date.now()}-${userPrefix}-${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
     const key = `assignments/${fileName}`;
 
@@ -70,5 +73,5 @@ async function handleUpload(req: NextRequest, authContext: any) {
   }
 }
 
-// Students CAN upload assignments, Trainers CANNOT
-export const POST = withAuth(handleUpload, { roles: ['admin', 'student'] });
+// Admins, students, and trainers can upload assignment files
+export const POST = withAuth(handleUpload, { roles: ['admin', 'student', 'trainer'] });

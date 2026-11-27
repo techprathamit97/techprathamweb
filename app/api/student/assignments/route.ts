@@ -5,6 +5,9 @@ const Student = require('@/models/Student');
 const Assignment = require('@/models/Assignment');
 const Submission = require('@/models/Submission');
 const Batch = require('@/models/Batch');
+// Register referenced models so .populate() of these refs doesn't throw.
+require('@/models/Course');
+require('@/models/Trainer');
 
 async function handleGet(req: NextRequest, authContext: any) {
   try {
@@ -64,7 +67,7 @@ async function handleGet(req: NextRequest, authContext: any) {
     const assignments = await Assignment.find({
       batchId: { $in: batchIds }
     })
-    .populate('batchId')
+    .populate({ path: 'batchId', populate: { path: 'courseId' } })
     .populate('trainerId')
     .lean();
 
@@ -204,6 +207,13 @@ async function handlePost(req: NextRequest, authContext: any) {
     });
 
     if (existingSubmission) {
+      // Once graded, the submission is locked — no resubmission allowed.
+      if (existingSubmission.status === 'graded') {
+        return NextResponse.json(
+          { error: 'This assignment has already been graded and can no longer be resubmitted' },
+          { status: 403 }
+        );
+      }
       // Update existing submission
       existingSubmission.fileUrl = fileUrl;
       existingSubmission.fileName = fileName || 'assignment';
