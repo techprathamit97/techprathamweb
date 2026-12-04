@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   ClipboardList,
   Upload,
@@ -40,6 +41,7 @@ interface Assignment {
     _id: string;
     fileUrl: string;
     fileName: string;
+    answerText?: string;
     submittedAt: string;
     score: number;
     maxMarks: number;
@@ -92,6 +94,8 @@ const StudentAssignments = () => {
   const [isSubmitDialogOpen, setIsSubmitDialogOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [submissionMode, setSubmissionMode] = useState<'text' | 'file'>('text');
+  const [answerText, setAnswerText] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -140,8 +144,15 @@ const StudentAssignments = () => {
   };
 
   const handleSubmitAssignment = async () => {
-    if (!selectedFile || !selectedAssignment) {
+    if (!selectedAssignment) return;
+
+    // Validate based on chosen mode.
+    if (submissionMode === 'file' && !selectedFile) {
       toast.error('Please select a file to upload');
+      return;
+    }
+    if (submissionMode === 'text' && !answerText.trim()) {
+      toast.error('Please write your answer');
       return;
     }
 
@@ -152,32 +163,39 @@ const StudentAssignments = () => {
     setIsUploading(true);
 
     try {
-      // Upload file to S3
-      const formData = new FormData();
-      formData.append('file', selectedFile);
+      const payload: Record<string, any> = {
+        studentId: student.studentId,
+        assignmentId: selectedAssignment._id
+      };
 
-      const uploadRes = await fetch('/api/upload/assignments', {
-        method: 'POST',
-        headers: getStudentAuthHeadersMultipart(),
-        body: formData,
-      });
+      if (submissionMode === 'file') {
+        // Upload file to S3
+        const formData = new FormData();
+        formData.append('file', selectedFile as File);
 
-      const uploadData = await uploadRes.json();
+        const uploadRes = await fetch('/api/upload/assignments', {
+          method: 'POST',
+          headers: getStudentAuthHeadersMultipart(),
+          body: formData,
+        });
 
-      if (!uploadRes.ok) {
-        throw new Error(uploadData.error || 'Failed to upload file');
+        const uploadData = await uploadRes.json();
+
+        if (!uploadRes.ok) {
+          throw new Error(uploadData.error || 'Failed to upload file');
+        }
+
+        payload.fileUrl = uploadData.url;
+        payload.fileName = (selectedFile as File).name;
+      } else {
+        payload.answerText = answerText.trim();
       }
 
       // Submit assignment
       const submitRes = await fetch('/api/student/assignments', {
         method: 'POST',
         headers: getStudentAuthHeaders(),
-        body: JSON.stringify({
-          studentId: student.studentId,
-          assignmentId: selectedAssignment._id,
-          fileUrl: uploadData.url,
-          fileName: selectedFile.name
-        })
+        body: JSON.stringify(payload)
       });
 
       const submitData = await submitRes.json();
@@ -186,6 +204,7 @@ const StudentAssignments = () => {
         toast.success('Assignment submitted successfully!');
         setIsSubmitDialogOpen(false);
         setSelectedFile(null);
+        setAnswerText('');
         setSelectedAssignment(null);
         fetchAssignments(student.studentId);
       } else {
@@ -390,6 +409,12 @@ const StudentAssignments = () => {
                                 View Submission
                               </a>
                             )}
+                            {assignment.submission.answerText && (
+                              <div className="mt-2 p-3 bg-gray-50 rounded-md border border-gray-200 max-w-xl">
+                                <p className="text-xs text-gray-500 mb-1">Your text answer:</p>
+                                <p className="text-sm text-gray-800 whitespace-pre-wrap">{assignment.submission.answerText}</p>
+                              </div>
+                            )}
                           </div>
                           <div className="text-right">
                             {assignment.submission.score !== null && (
@@ -412,10 +437,15 @@ const StudentAssignments = () => {
                       <div className="mt-4 pt-4 border-t border-gray-200">
                         <Dialog open={isSubmitDialogOpen && selectedAssignment?._id === assignment._id} onOpenChange={(open) => {
                           setIsSubmitDialogOpen(open);
-                          if (open) setSelectedAssignment(assignment);
-                          else {
+                          if (open) {
+                            setSelectedAssignment(assignment);
+                            setSubmissionMode('text');
+                            setAnswerText(assignment.submission?.answerText || '');
+                            setSelectedFile(null);
+                          } else {
                             setSelectedAssignment(null);
                             setSelectedFile(null);
+                            setAnswerText('');
                           }
                         }}>
                           <DialogTrigger asChild>
@@ -429,27 +459,66 @@ const StudentAssignments = () => {
                               <DialogTitle>Submit: {assignment.title}</DialogTitle>
                             </DialogHeader>
                             <div className="space-y-4 py-4">
+                              {/* Mode toggle */}
                               <div>
-                                <Label>Upload File</Label>
-                                <Input
-                                  ref={fileInputRef}
-                                  type="file"
-                                  accept=".pdf,.doc,.docx,.txt,.zip,.rar"
-                                  onChange={handleFileSelect}
-                                  className="mt-1"
-                                />
-                                <p className="text-gray-500 text-xs mt-1">Max file size: 10MB</p>
+                                <Label>How do you want to answer?</Label>
+                                <div className="flex gap-2 mt-2">
+                                  <Button
+                                    type="button"
+                                    variant={submissionMode === 'text' ? 'default' : 'outline'}
+                                    onClick={() => setSubmissionMode('text')}
+                                    className={submissionMode === 'text' ? 'bg-blue-600 hover:bg-blue-700' : ''}
+                                  >
+                                    <FileText className="h-4 w-4 mr-2" />
+                                    Text answer
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant={submissionMode === 'file' ? 'default' : 'outline'}
+                                    onClick={() => setSubmissionMode('file')}
+                                    className={submissionMode === 'file' ? 'bg-blue-600 hover:bg-blue-700' : ''}
+                                  >
+                                    <Upload className="h-4 w-4 mr-2" />
+                                    Upload file
+                                  </Button>
+                                </div>
                               </div>
-                              {selectedFile && (
-                                <div className="p-3 bg-gray-50 rounded-md">
-                                  <p className="text-sm text-gray-700">
-                                    <strong>Selected:</strong> {selectedFile.name}
-                                  </p>
-                                  <p className="text-xs text-gray-500">
-                                    Size: {(selectedFile.size / 1024).toFixed(2)} KB
-                                  </p>
+
+                              {submissionMode === 'text' ? (
+                                <div>
+                                  <Label>Your Answer</Label>
+                                  <Textarea
+                                    value={answerText}
+                                    onChange={(e) => setAnswerText(e.target.value)}
+                                    placeholder="Type your answer here..."
+                                    rows={8}
+                                    className="mt-1"
+                                  />
+                                </div>
+                              ) : (
+                                <div>
+                                  <Label>Upload File (PDF / DOC / etc.)</Label>
+                                  <Input
+                                    ref={fileInputRef}
+                                    type="file"
+                                    accept=".pdf,.doc,.docx,.txt,.zip,.rar"
+                                    onChange={handleFileSelect}
+                                    className="mt-1"
+                                  />
+                                  <p className="text-gray-500 text-xs mt-1">Max file size: 10MB</p>
+                                  {selectedFile && (
+                                    <div className="p-3 bg-gray-50 rounded-md mt-2">
+                                      <p className="text-sm text-gray-700">
+                                        <strong>Selected:</strong> {selectedFile.name}
+                                      </p>
+                                      <p className="text-xs text-gray-500">
+                                        Size: {(selectedFile.size / 1024).toFixed(2)} KB
+                                      </p>
+                                    </div>
+                                  )}
                                 </div>
                               )}
+
                               <div className="text-sm text-gray-600">
                                 <p>Due Date: {assignment.dueDate ? new Date(assignment.dueDate).toLocaleDateString() : 'No due date'}</p>
                                 <p>Max Marks: {assignment.maxMarks}</p>
@@ -458,13 +527,13 @@ const StudentAssignments = () => {
                             <DialogFooter>
                               <Button
                                 onClick={handleSubmitAssignment}
-                                disabled={isUploading || !selectedFile}
+                                disabled={isUploading || (submissionMode === 'file' ? !selectedFile : !answerText.trim())}
                                 className="bg-blue-600 hover:bg-blue-700"
                               >
                                 {isUploading ? (
                                   <>
                                     <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                    Uploading...
+                                    Submitting...
                                   </>
                                 ) : (
                                   <>

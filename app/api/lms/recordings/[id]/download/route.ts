@@ -193,11 +193,16 @@ export async function GET(
     }
 
     const key = `bbb-recordings/${id}/recording.mp4`;
-    
+
     // Check if a filename was provided in query params
     const url = new URL(request.url);
     const providedFilename = url.searchParams.get('filename');
-    
+
+    // `disposition=inline` serves the MP4 for in-browser playback (used as the
+    // Play fallback when the BBB published recording is unavailable) instead of
+    // forcing a download. Anything else keeps the original attachment behavior.
+    const inline = url.searchParams.get('disposition') === 'inline';
+
     let filename: string;
     if (providedFilename) {
       // Use provided filename from frontend
@@ -215,9 +220,11 @@ export async function GET(
     const command = new GetObjectCommand({
       Bucket: S3_BUCKET,
       Key: key,
-      // Preserve the browser download behavior from the old endpoint.
       ResponseContentType: 'video/mp4',
-      ResponseContentDisposition: `attachment; filename="${filename}"`,
+      // inline → play in the browser; otherwise preserve the download behavior.
+      ResponseContentDisposition: inline
+        ? `inline; filename="${filename}"`
+        : `attachment; filename="${filename}"`,
       ResponseCacheControl: 'private, no-store',
     });
 

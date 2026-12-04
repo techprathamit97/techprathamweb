@@ -125,7 +125,8 @@ async function handleGet(req: NextRequest, authContext: any) {
             feedback: sub.feedback,
             status: sub.status,
             fileUrl: sub.fileUrl,
-            fileName: sub.fileName
+            fileName: sub.fileName,
+            answerText: sub.answerText
           })),
           createdAt: assignment.createdAt
         };

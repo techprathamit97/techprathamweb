@@ -104,6 +104,7 @@ async function handleGet(req: NextRequest, authContext: any) {
           _id: submission._id,
           fileUrl: submission.fileUrl,
           fileName: submission.fileName,
+          answerText: submission.answerText,
           submittedAt: submission.submittedAt,
           score: submission.score,
           maxMarks: submission.maxMarks,
@@ -149,11 +150,21 @@ async function handlePost(req: NextRequest, authContext: any) {
   try {
     await connectMongo();
 
-    const { studentId, assignmentId, fileUrl, fileName } = await req.json();
+    const { studentId, assignmentId, fileUrl, fileName, answerText } = await req.json();
 
-    if (!studentId || !assignmentId || !fileUrl) {
+    const trimmedText = typeof answerText === 'string' ? answerText.trim() : '';
+
+    if (!studentId || !assignmentId) {
       return NextResponse.json(
-        { error: 'Student ID, assignment ID, and file URL are required' },
+        { error: 'Student ID and assignment ID are required' },
+        { status: 400 }
+      );
+    }
+
+    // The student must provide either a text answer or an uploaded file.
+    if (!fileUrl && !trimmedText) {
+      return NextResponse.json(
+        { error: 'Please provide a text answer or upload a file' },
         { status: 400 }
       );
     }
@@ -214,9 +225,11 @@ async function handlePost(req: NextRequest, authContext: any) {
           { status: 403 }
         );
       }
-      // Update existing submission
-      existingSubmission.fileUrl = fileUrl;
-      existingSubmission.fileName = fileName || 'assignment';
+      // Update existing submission — store whichever mode was provided and
+      // clear the other so a resubmission can switch between text and file.
+      existingSubmission.fileUrl = fileUrl || undefined;
+      existingSubmission.fileName = fileUrl ? (fileName || 'assignment') : undefined;
+      existingSubmission.answerText = trimmedText || undefined;
       existingSubmission.status = 'submitted';
       existingSubmission.submittedAt = new Date();
       await existingSubmission.save();
@@ -233,8 +246,9 @@ async function handlePost(req: NextRequest, authContext: any) {
       type: 'assignment',
       studentId: student._id,
       refId: assignment._id,
-      fileUrl: fileUrl,
-      fileName: fileName || 'assignment',
+      fileUrl: fileUrl || undefined,
+      fileName: fileUrl ? (fileName || 'assignment') : undefined,
+      answerText: trimmedText || undefined,
       status: 'submitted',
       maxMarks: assignment.maxMarks || 100,
       submittedAt: new Date()

@@ -328,9 +328,26 @@ const StudentRecordings = () => {
     setSelectedRecording(recording);
     setVideoLoading(true);
 
-    // For BBB recordings, we have the direct URL
-    if (recording.videoUrl) {
-      setVideoUrl(recording.videoUrl);
+    // Prefer the BBB published recording; when it is not available (e.g. deleted
+    // from the BBB server to free disk), fall back to the AWS S3 backup copy.
+    const bbbPublishedAvailable =
+      recording.published &&
+      recording.state === 'published' &&
+      Boolean(recording.videoUrl);
+
+    let playUrl: string | null = null;
+    if (recording.videoUrl && (bbbPublishedAvailable || recording.recordId?.startsWith('manual-'))) {
+      // BBB playback page, or a manual upload's presigned S3 URL.
+      playUrl = recording.videoUrl;
+    } else if (recording.recordId && !recording.recordId.startsWith('manual-')) {
+      // BBB published recording not available → play the S3 copy inline.
+      playUrl = `/api/lms/recordings/${encodeURIComponent(recording.recordId)}/download?disposition=inline`;
+    } else if (recording.videoUrl) {
+      playUrl = recording.videoUrl;
+    }
+
+    if (playUrl) {
+      setVideoUrl(playUrl);
       setTimeout(() => {
         const shouldAutoFullscreen = window.innerWidth < 768;
         if (shouldAutoFullscreen) {
@@ -342,7 +359,7 @@ const StudentRecordings = () => {
       alert('Video URL not available for this recording');
       setSelectedRecording(null);
     }
-    
+
     setVideoLoading(false);
   };
 
@@ -596,6 +613,12 @@ const StudentRecordings = () => {
                                 </h3>
                               </div>
 
+                              {(recording as any).description && (
+                                <p className="text-xs text-gray-600 whitespace-pre-wrap">
+                                  <span className="font-medium text-gray-700">Covered topics:</span> {(recording as any).description}
+                                </p>
+                              )}
+
                               <div className="space-y-2 text-sm text-gray-600">
                                 <div className="flex items-center gap-2">
                                   <Calendar className="h-4 w-4" />
@@ -621,7 +644,16 @@ const StudentRecordings = () => {
                                 onClick={() => handlePlayRecording(recording)}
                                 className="w-full mt-2"
                                 variant="default"
-                                disabled={!recording.videoUrl}
+                                // Playable when there's a BBB/manual URL, or for
+                                // any BBB recording that falls back to its S3 copy.
+                                disabled={
+                                  !recording.videoUrl &&
+                                  !(
+                                    recording.recordId &&
+                                    recording.recordId !== 'Unknown' &&
+                                    !recording.recordId.startsWith('manual-')
+                                  )
+                                }
                               >
                                 <PlayCircle className="h-4 w-4 mr-2" />
                                 Watch Recording

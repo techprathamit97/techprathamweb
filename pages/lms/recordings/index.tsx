@@ -26,6 +26,7 @@ interface BBBRecording {
   recordId: string;
   meetingId: string;
   name: string;
+  description?: string;
   published: boolean;
   state: string;
   videoUrl: string | null;
@@ -84,6 +85,7 @@ const LMSRecordingsManagement = () => {
   // Rename recording state
   const [renameTarget, setRenameTarget] = useState<any | null>(null);
   const [renameInput, setRenameInput] = useState('');
+  const [descriptionInput, setDescriptionInput] = useState('');
   const [renaming, setRenaming] = useState(false);
 
   // Participant details modal state
@@ -421,15 +423,17 @@ const LMSRecordingsManagement = () => {
         body: JSON.stringify({
           recordId: renameTarget.recordId,
           title: newTitle,
+          description: descriptionInput,
           batchId: renameTarget.batchInfo?.batchId,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Failed to rename');
 
-      toast.success('Recording renamed');
+      toast.success('Recording updated');
       setRenameTarget(null);
       setRenameInput('');
+      setDescriptionInput('');
       fetchAllRecordings();
     } catch (err: any) {
       toast.error(err.message || 'Failed to rename recording');
@@ -476,15 +480,52 @@ const LMSRecordingsManagement = () => {
     toast.success('Preparing download…');
   };
 
-  // Handle play recording
+  // Handle play recording.
+  //
+  // Priority: play the BBB *published* recording when it is available; only
+  // when it is not available, fall back to the AWS S3 copy of the recording.
+  //
+  //  - Manual (uploaded) recordings: videoUrl is already a presigned S3 URL, so
+  //    it is played directly.
+  //  - BBB recordings: a published recording is "available" when it is actually
+  //    published with a playable videoUrl. If it is not (unpublished / deleted
+  //    on the BBB server / still processing), play the S3 MP4 copy the worker
+  //    stored at bbb-recordings/<recordId>/recording.mp4 instead.
   const handlePlayRecording = (recording: BBBRecording) => {
-    if (!recording.videoUrl) {
-      toast.error('No video URL available for this recording');
+    const openPlayer = (url: string) =>
+      window.open(url, '_blank', 'width=1200,height=800');
+
+    // Manual uploads are S3-only.
+    if (recording.recordId?.startsWith('manual-')) {
+      if (!recording.videoUrl) {
+        toast.error('No video available for this recording');
+        return;
+      }
+      openPlayer(recording.videoUrl);
+      toast.success(`Playing recording: ${recording.name}`);
       return;
     }
-    
-    window.open(recording.videoUrl, '_blank', 'width=1200,height=800');
-    toast.success(`Playing recording: ${recording.name}`);
+
+    // BBB published recording available → play it.
+    const bbbPublishedAvailable =
+      recording.published &&
+      recording.state === 'published' &&
+      Boolean(recording.videoUrl);
+
+    if (bbbPublishedAvailable) {
+      openPlayer(recording.videoUrl as string);
+      toast.success(`Playing recording: ${recording.name}`);
+      return;
+    }
+
+    // BBB published recording not available → play the AWS S3 copy inline.
+    if (!recording.recordId) {
+      toast.error('No video available for this recording');
+      return;
+    }
+    const s3PlayUrl = `/api/lms/recordings/${encodeURIComponent(recording.recordId)}/download?disposition=inline`;
+    openPlayer(s3PlayUrl);
+    toast.success(`Playing recording from backup: ${recording.name}`);
   };
 
   // Get status badge component
@@ -730,7 +771,7 @@ const LMSRecordingsManagement = () => {
             <div className="bg-white rounded-lg w-full max-w-md p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <Edit className="h-5 w-5 text-blue-600" />
-                <h2 className="text-lg font-semibold text-gray-900">Rename Recording</h2>
+                <h2 className="text-lg font-semibold text-gray-900">Edit Recording</h2>
               </div>
               <p className="text-sm text-gray-600">
                 Batch: <span className="font-medium">{renameTarget.batchInfo?.batchName || 'Unknown'}</span>
@@ -752,8 +793,18 @@ const LMSRecordingsManagement = () => {
                   Reset to default ({renameTarget.autoTitle})
                 </button>
               )}
+              <div>
+                <label className="text-sm font-medium text-gray-700">Covered topics / Description</label>
+                <textarea
+                  value={descriptionInput}
+                  onChange={(e) => setDescriptionInput(e.target.value)}
+                  placeholder="What was covered in this class? (shown to students)"
+                  rows={4}
+                  className="w-full border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-900 mt-1"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-1">
-                <Button variant="outline" onClick={() => { setRenameTarget(null); setRenameInput(''); }} disabled={renaming}>
+                <Button variant="outline" onClick={() => { setRenameTarget(null); setRenameInput(''); setDescriptionInput(''); }} disabled={renaming}>
                   Cancel
                 </Button>
                 <Button onClick={handleRenameRecording} disabled={renaming || !renameInput.trim()}>
@@ -1193,7 +1244,12 @@ const LMSRecordingsManagement = () => {
                           </h3>
                           {getStatusBadge(recording)}
                         </div>
-                        
+                        {recording.description && (
+                          <p className="text-sm text-gray-600 mb-3 whitespace-pre-wrap">
+                            <strong className="text-gray-700">Covered topics:</strong> {recording.description}
+                          </p>
+                        )}
+
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-sm text-gray-600 mb-3">
                           <div className="flex items-center gap-2">
                             <Users className="h-4 w-4 text-blue-500" />
@@ -1241,7 +1297,13 @@ const LMSRecordingsManagement = () => {
                       </div>
 
                       <div className="flex items-center gap-2 ml-4">
-                        {recording.videoUrl && (
+                        {/* Play shows when there is a BBB playback URL, or for
+                            any BBB recording (even without a URL) so it can fall
+                            back to the S3 copy. Manual uploads need a URL. */}
+                        {(recording.videoUrl ||
+                          (recording.recordId &&
+                            recording.recordId !== 'Unknown' &&
+                            !recording.recordId.startsWith('manual-'))) && (
                           <Button
                             onClick={() => handlePlayRecording(recording)}
                             size="sm"
@@ -1264,7 +1326,7 @@ const LMSRecordingsManagement = () => {
                         )}
                         
                         <Button
-                          onClick={() => { setRenameTarget(recording); setRenameInput(recording.name || ''); }}
+                          onClick={() => { setRenameTarget(recording); setRenameInput(recording.name || ''); setDescriptionInput(recording.description || ''); }}
                           size="sm"
                           variant="outline"
                           title="Rename recording"

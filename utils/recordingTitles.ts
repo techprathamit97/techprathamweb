@@ -43,12 +43,16 @@ export async function applyRecordingTitles(
     .map((r) => String(r.recordId));
 
   const overrides = new Map<string, string>();
+  const descriptions = new Map<string, string>();
   if (bbbRecordIds.length) {
     try {
       const docs = await RecordingTitle.find({ recordId: { $in: bbbRecordIds } })
-        .select('recordId title')
+        .select('recordId title description')
         .lean();
-      for (const d of docs as any[]) overrides.set(String(d.recordId), d.title);
+      for (const d of docs as any[]) {
+        overrides.set(String(d.recordId), d.title);
+        if (d.description) descriptions.set(String(d.recordId), d.description);
+      }
     } catch {
       // if the lookup fails, fall back to auto titles
     }
@@ -65,9 +69,11 @@ export async function applyRecordingTitles(
       // Manual recording: `name` already holds the editable ManualRecording.title.
       // Only replace it with the auto title if it's empty.
       if (!rec.name || !String(rec.name).trim()) rec.name = autoTitle;
+      // `description` is already set from the ManualRecording document.
     } else {
       // BBB recording: use the custom override if present, else the auto title.
       rec.name = overrides.get(id) || autoTitle;
+      rec.description = descriptions.get(id) || '';
     }
   }
 

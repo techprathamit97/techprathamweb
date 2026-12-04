@@ -85,6 +85,7 @@ export async function getManualRecordingsByBatch(
       recordId: `manual-${doc._id}`,
       meetingId: 'manual',
       name: doc.title,
+      description: doc.description || '',
       published: true,
       state: 'published',
       videoUrl,

@@ -15,6 +15,7 @@ const recordingTitleSchema = new mongoose.Schema(
     recordId: { type: String, required: true, unique: true, index: true },
     batchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Batch' },
     title: { type: String, required: true },
+    description: { type: String, default: '' }, // Covered topics shown to admin/trainer/student
     updatedBy: { type: String, default: '' },
   },
   { timestamps: true }

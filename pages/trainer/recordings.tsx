@@ -215,28 +215,48 @@ const TrainerRecordings = () => {
       }));
   }, [currentRecordings]);
 
+  // Archived recordings were deleted from BBB (to free disk) but are still
+  // available from the AWS S3 backup, so they count as playable/published here.
+  const isArchived = (rec: BBBRecording) =>
+    rec.state === 'archived' || (rec as any).source === 's3-archive';
+
   // Filter recordings based on toggle
   const filteredRecordings = useMemo(() => {
     if (showUnpublished) {
       return currentRecordings;
     }
-    // Only show published recordings by default
-    return currentRecordings.filter((rec) => rec.published && rec.state === 'published' && rec.videoUrl);
+    // Show published BBB recordings and archived (S3-backed) ones by default.
+    return currentRecordings.filter(
+      (rec) => (rec.published && rec.state === 'published' && rec.videoUrl) || isArchived(rec)
+    );
   }, [currentRecordings, showUnpublished]);
 
   const handlePlayRecording = async (recording: BBBRecording) => {
-    console.log('=== PLAYING BBB RECORDING ===');
+    console.log('=== PLAYING RECORDING ===');
     console.log('Recording:', recording);
-    console.log('Video URL:', recording.videoUrl);
 
     setSelectedRecording(recording);
     setVideoLoading(true);
 
-    // For BBB recordings, we have the direct URL
-    if (recording.videoUrl) {
-      setVideoUrl(recording.videoUrl);
+    // Prefer the BBB published recording; when it is not available (e.g. deleted
+    // from the BBB server to free disk), fall back to the AWS S3 backup copy.
+    const bbbPublishedAvailable =
+      recording.published && recording.state === 'published' && Boolean(recording.videoUrl);
+
+    let playUrl: string | null = null;
+    if (recording.videoUrl && (bbbPublishedAvailable || recording.recordId?.startsWith('manual-'))) {
+      playUrl = recording.videoUrl;
+    } else if (recording.recordId && !recording.recordId.startsWith('manual-')) {
+      // BBB published recording not available → play the S3 copy inline.
+      playUrl = `/api/lms/recordings/${encodeURIComponent(recording.recordId)}/download?disposition=inline`;
+    } else if (recording.videoUrl) {
+      playUrl = recording.videoUrl;
     } else if (recording.previewUrl) {
-      setVideoUrl(recording.previewUrl);
+      playUrl = recording.previewUrl;
+    }
+
+    if (playUrl) {
+      setVideoUrl(playUrl);
     } else {
       console.error('No video URL available for this recording');
       alert('Video URL not available for this recording');
@@ -443,7 +463,7 @@ const TrainerRecordings = () => {
                         <strong>{publishedCount}</strong> published
                       </span>
                       <span className="text-gray-500">
-                        <strong>{unpublishedCount}</strong> unpublished
+                        <strong>{unpublishedCount}</strong> archived
                       </span>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
@@ -452,7 +472,7 @@ const TrainerRecordings = () => {
                           onChange={(e) => setShowUnpublished(e.target.checked)}
                           className="w-4 h-4 text-green-600 rounded"
                         />
-                        <span className="text-gray-700">Show unpublished</span>
+                        <span className="text-gray-700">Show archived</span>
                       </label>
                       <Button
                         onClick={() => window.open('/trainer/notes', '_blank')}
@@ -487,7 +507,7 @@ const TrainerRecordings = () => {
                       // Filter recordings in this group based on showUnpublished
                       const groupRecordings = group.recordings.filter(rec => {
                         if (showUnpublished) return true;
-                        return rec.published && rec.state === 'published' && rec.videoUrl;
+                        return (rec.published && rec.state === 'published' && rec.videoUrl) || isArchived(rec);
                       });
 
                       if (groupRecordings.length === 0) return null;
@@ -514,7 +534,7 @@ const TrainerRecordings = () => {
                                       </h3>
                                       {!recording.published && (
                                         <span className="text-xs bg-yellow-200 text-yellow-800 px-2 py-1 rounded">
-                                          Unpublished
+                                          archived
                                         </span>
                                       )}
                                     </div>
@@ -545,7 +565,17 @@ const TrainerRecordings = () => {
                                       onClick={() => handlePlayRecording(recording)}
                                       className="w-full mt-2"
                                       variant="default"
-                                      disabled={!recording.videoUrl && !recording.previewUrl}
+                                      // Playable when there's a BBB/manual URL, or
+                                      // for any BBB recording that falls back to S3.
+                                      disabled={
+                                        !recording.videoUrl &&
+                                        !recording.previewUrl &&
+                                        !(
+                                          recording.recordId &&
+                                          recording.recordId !== 'Unknown' &&
+                                          !recording.recordId.startsWith('manual-')
+                                        )
+                                      }
                                     >
                                       <PlayCircle className="h-4 w-4 mr-2" />
                                       Watch Recording

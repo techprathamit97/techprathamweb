@@ -5,6 +5,7 @@ import { extractPlaybackInfo } from "@/utils/bbbRecordings";
 import { buildMeetingBatchIndex, groupRecordingsByBatch } from "@/utils/matchRecordingsToBatches";
 import { getManualRecordingsByBatch, mergeAndSort } from "@/utils/manualRecordings";
 import { applyRecordingTitles } from "@/utils/recordingTitles";
+import { getArchivedRecordingsNotIn } from "@/utils/archivedRecordings";
 const Batch = require("@/models/Batch");
 const Trainer = require("@/models/Trainer");
 const Course = require("@/models/Course");
@@ -315,17 +316,42 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       meetingIndex
     );
 
-    const batchesWithRecordings = trainerBatches.map((batch: BatchType) => ({
-      _id: batch._id.toString(),
-      batchName: batch.batchName,
-      batchCode: batch.batchCode,
-      courseName: batch.courseId?.title || 'N/A',
-      studentCount: (batch.studentIds || []).length,
-      timing: batch.timing || '',
-      startDate: batch.startDate,
-      endDate: batch.endDate,
-      recordings: byBatchId.get(batch._id.toString()) || []
-    }));
+    // Pull in recordings deleted from the BBB publish directory (to free server
+    // disk) but snapshotted while live and backed up to S3, so trainers still
+    // see/play them. Trainers see all of them, same as admin. Snapshots are
+    // written by the admin recordings endpoint; this endpoint only reads them.
+    const liveRecordIds = allRecordings
+      .map((r: any) => r.recordId)
+      .filter((id: any) => id && id !== 'Unknown');
+
+    let archivedByBatch = new Map<string, any[]>();
+    try {
+      archivedByBatch = await getArchivedRecordingsNotIn(
+        liveRecordIds,
+        trainerBatches.map((b: BatchType) => b._id.toString())
+      );
+    } catch (e) {
+      console.warn('Failed to load archived recordings (trainer):', e);
+    }
+
+    const batchesWithRecordings = trainerBatches.map((batch: BatchType) => {
+      const batchId = batch._id.toString();
+      return {
+        _id: batchId,
+        batchName: batch.batchName,
+        batchCode: batch.batchCode,
+        courseName: batch.courseId?.title || 'N/A',
+        studentCount: (batch.studentIds || []).length,
+        timing: batch.timing || '',
+        startDate: batch.startDate,
+        endDate: batch.endDate,
+        // Live BBB recordings + archived (deleted-from-BBB, S3-backed) ones.
+        recordings: mergeAndSort(
+          byBatchId.get(batchId) || [],
+          archivedByBatch.get(batchId) || []
+        )
+      };
+    });
 
     // Merge manually-uploaded (non-BBB) recordings into each batch. Trainers see
     // all of them; they sort into the day-wise series by classDate.

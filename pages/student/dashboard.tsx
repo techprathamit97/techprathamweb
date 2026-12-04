@@ -553,12 +553,7 @@ const StudentDashboard = () => {
                                
                                
                               </div>
-                              {batchInfo.trainer.bio && (
-                                <div className="mt-3">
-                                  <p className="text-gray-600 text-sm">About</p>
-                                  <p className="text-gray-700 text-sm">{batchInfo.trainer.bio}</p>
-                                </div>
-                              )}
+                            
                               {batchInfo.trainer.expertise && batchInfo.trainer.expertise.length > 0 && (
                                 <div className="mt-3">
                                   <p className="text-gray-600 text-sm mb-2">Expertise</p>

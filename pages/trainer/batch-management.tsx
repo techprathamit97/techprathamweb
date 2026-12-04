@@ -124,6 +124,7 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
   // Rename recording state
   const [renameTarget, setRenameTarget] = useState<any | null>(null);
   const [renameInput, setRenameInput] = useState('');
+  const [descriptionInput, setDescriptionInput] = useState('');
   const [renaming, setRenaming] = useState(false);
   
   // UI state
@@ -1242,16 +1243,45 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
     }
   };
 
-  // Handle playing a recording
+  // Handle playing a recording.
+  //
+  // Prefer the BBB published recording; when it is not available (e.g. deleted
+  // from the BBB server to free disk), fall back to the AWS S3 backup copy.
   const handlePlayRecording = (recording: BBBRecording) => {
-    console.log('Playing recording:', recording.name, 'for batch:', selectedBatch?.batchName);
-    
-    if (recording.videoUrl) {
-      window.open(recording.videoUrl, '_blank', 'width=1200,height=800');
+    const openPlayer = (url: string) =>
+      window.open(url, '_blank', 'width=1200,height=800');
+
+    // Manual uploads are S3-only.
+    if (recording.recordId?.startsWith('manual-')) {
+      if (!recording.videoUrl) {
+        toast.error('No video available for this recording');
+        return;
+      }
+      openPlayer(recording.videoUrl);
       toast.success(`Opening recording: ${recording.name}`);
-    } else {
-      toast.error('Video URL not available for this recording');
+      return;
     }
+
+    // BBB published recording available → play it.
+    const bbbPublishedAvailable =
+      recording.published &&
+      recording.state === 'published' &&
+      Boolean(recording.videoUrl);
+
+    if (bbbPublishedAvailable) {
+      openPlayer(recording.videoUrl as string);
+      toast.success(`Opening recording: ${recording.name}`);
+      return;
+    }
+
+    // BBB published recording not available → play the AWS S3 copy inline.
+    if (!recording.recordId) {
+      toast.error('No video available for this recording');
+      return;
+    }
+    const s3PlayUrl = `/api/lms/recordings/${encodeURIComponent(recording.recordId)}/download?disposition=inline`;
+    openPlayer(s3PlayUrl);
+    toast.success(`Opening recording: ${recording.name}`);
   };
 
   // Save a renamed recording title.
@@ -1270,15 +1300,17 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
         body: JSON.stringify({
           recordId: renameTarget.recordId,
           title: newTitle,
+          description: descriptionInput,
           batchId: selectedBatch?._id,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Failed to rename');
 
-      toast.success('Recording renamed');
+      toast.success('Recording updated');
       setRenameTarget(null);
       setRenameInput('');
+      setDescriptionInput('');
       if (selectedBatch) fetchBatchRecordings(selectedBatch);
     } catch (err: any) {
       toast.error(err.message || 'Failed to rename recording');
@@ -1306,7 +1338,7 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
           <div className="bg-white rounded-lg w-full max-w-md p-6 space-y-4">
             <div className="flex items-center gap-2">
               <Edit className="h-5 w-5 text-blue-600" />
-              <h2 className="text-lg font-semibold text-gray-900">Rename Recording</h2>
+              <h2 className="text-lg font-semibold text-gray-900">Edit Recording</h2>
             </div>
             <input
               type="text"
@@ -1325,10 +1357,20 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
                 Reset to default ({renameTarget.autoTitle})
               </button>
             )}
+            <div>
+              <label className="text-sm font-medium text-gray-700">Covered topics / Description</label>
+              <textarea
+                value={descriptionInput}
+                onChange={(e) => setDescriptionInput(e.target.value)}
+                placeholder="What was covered in this class? (shown to students)"
+                rows={4}
+                className="w-full border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-900 mt-1"
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-1">
               <Button
                 variant="outline"
-                onClick={() => { setRenameTarget(null); setRenameInput(''); }}
+                onClick={() => { setRenameTarget(null); setRenameInput(''); setDescriptionInput(''); }}
                 disabled={renaming}
               >
                 Cancel
@@ -1721,7 +1763,7 @@ const TrainerBatchManagement = ({ viewMode = 'ongoing' }: { viewMode?: 'ongoing'
                 recordings={batchRecordings}
                 loading={loadingRecordings}
                 onPlayRecording={handlePlayRecording}
-                onRenameRecording={(rec: any) => { setRenameTarget(rec); setRenameInput(rec.name || ''); }}
+                onRenameRecording={(rec: any) => { setRenameTarget(rec); setRenameInput(rec.name || ''); setDescriptionInput(rec.description || ''); }}
                 batchName={selectedBatch.batchName}
               />
             )}
@@ -2169,19 +2211,25 @@ const RecordingsTab: React.FC<{
                       <div className="flex items-center gap-1 flex-shrink-0">
                         {!recording.published && (
                           <span className="text-xs bg-yellow-200 text-yellow-800 px-2 py-1 rounded">
-                            Unpublished
+                            archived
                           </span>
                         )}
                         <button
                           type="button"
                           onClick={() => onRenameRecording(recording)}
                           className="p-1 text-gray-400 hover:text-blue-600"
-                          title="Rename recording"
+                          title="Edit recording"
                         >
                           <Edit className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
+
+                    {(recording as any).description && (
+                      <p className="text-xs text-gray-600 whitespace-pre-wrap -mt-1">
+                        <span className="font-medium text-gray-700">Covered topics:</span> {(recording as any).description}
+                      </p>
+                    )}
 
                     <div className="space-y-2 text-sm text-gray-600">
                       <div className="flex items-center gap-2">
@@ -2206,7 +2254,17 @@ const RecordingsTab: React.FC<{
                       onClick={() => onPlayRecording(recording)}
                       className="w-full mt-2"
                       variant="default"
-                      disabled={!recording.videoUrl && !recording.previewUrl}
+                      // Playable when there's a BBB/manual URL, or for any BBB
+                      // recording that falls back to its S3 copy.
+                      disabled={
+                        !recording.videoUrl &&
+                        !recording.previewUrl &&
+                        !(
+                          recording.recordId &&
+                          recording.recordId !== 'Unknown' &&
+                          !recording.recordId.startsWith('manual-')
+                        )
+                      }
                     >
                       <PlayCircle className="h-4 w-4 mr-2" />
                       Watch Recording

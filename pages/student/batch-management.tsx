@@ -555,12 +555,14 @@ const StudentBatchManagement = () => {
     try {
       const studentIdToUse = studentInfo._id || studentInfo.studentId;
       console.log('📝 Fetching notes for batch:', batch.batchName, 'ID:', batch._id);
-      
-      // Fetch WITHOUT batchId - this is the same call /student/notes uses and it
-      // resolves every batch the student is enrolled in. Scoping the request to a
-      // single batch server-side returns nothing whenever the trainer assigned the
-      // note to a different batch, so filter client-side instead.
-      const res = await fetch(`/api/student-notes?studentId=${studentIdToUse}`);
+
+      // Scope to this batch server-side so notes are strictly batch-wise. The API
+      // returns only notes assigned to this batch, with batch-specific draft/
+      // published diagnostics, and still serves them (flagging enrollment) if the
+      // student's enrollment record is incomplete.
+      const res = await fetch(
+        `/api/student-notes?studentId=${studentIdToUse}&batchId=${batch._id}`
+      );
       const data = await res.json();
 
       console.log('📝 Notes API response:', data);
@@ -572,28 +574,17 @@ const StudentBatchManagement = () => {
         return;
       }
 
-      const allNotes: any[] = Array.isArray(data.notes) ? data.notes : [];
-
-      // Notes explicitly assigned to the batch the student is viewing
-      const matchedNotes = allNotes.filter((note: any) =>
-        note.batches?.some((b: any) => String(b._id) === String(batch._id))
+      // Defensive: keep only notes actually assigned to this batch.
+      const notes: any[] = (Array.isArray(data.notes) ? data.notes : []).filter(
+        (note: any) =>
+          !note.batches?.length ||
+          note.batches.some((b: any) => String(b._id) === String(batch._id))
       );
 
-      const usingOtherBatches = matchedNotes.length === 0 && allNotes.length > 0;
-      const resolvedNotes = matchedNotes.length > 0 ? matchedNotes : allNotes;
+      setBatchNotes(notes);
+      setNotesDiagnostics(data.diagnostics || null);
 
-      setBatchNotes(resolvedNotes);
-      setNotesDiagnostics({
-        ...(data.diagnostics || {}),
-        totalStudentNotes: allNotes.length,
-        matchedBatchNotes: matchedNotes.length,
-        showingOtherBatches: usingOtherBatches
-      });
-
-      console.log(
-        `✅ Loaded ${resolvedNotes.length} notes for ${batch.batchName} ` +
-        `(${matchedNotes.length} assigned to this batch, ${allNotes.length} total)`
-      );
+      console.log(`✅ Loaded ${notes.length} notes for ${batch.batchName}`);
     } catch (error) {
       console.error('❌ Fetch batch notes error:', error);
       setBatchNotes([]);
@@ -1101,16 +1092,47 @@ const StudentBatchManagement = () => {
     }
   };
 
-  // Handle playing a recording
+  // Handle playing a recording.
+  //
+  // Prefer the BBB published recording; when it is not available (e.g. deleted
+  // from the BBB server to free disk), fall back to the AWS S3 backup copy.
+  //  - Manual uploads: videoUrl is already a presigned S3 URL.
+  //  - BBB recordings: play the S3 MP4 at bbb-recordings/<recordId>/recording.mp4.
   const handlePlayRecording = (recording: BBBRecording) => {
-    console.log('Playing recording:', recording.name, 'for batch:', selectedBatch?.batchName);
-    
-    if (recording.videoUrl) {
-      window.open(recording.videoUrl, '_blank', 'width=1200,height=800');
+    const openPlayer = (url: string) =>
+      window.open(url, '_blank', 'width=1200,height=800');
+
+    // Manual uploads are S3-only.
+    if (recording.recordId?.startsWith('manual-')) {
+      if (!recording.videoUrl) {
+        toast.error('No video available for this recording');
+        return;
+      }
+      openPlayer(recording.videoUrl);
       toast.success(`Opening recording: ${recording.name}`);
-    } else {
-      toast.error('Video URL not available for this recording');
+      return;
     }
+
+    // BBB published recording available → play it.
+    const bbbPublishedAvailable =
+      recording.published &&
+      recording.state === 'published' &&
+      Boolean(recording.videoUrl);
+
+    if (bbbPublishedAvailable) {
+      openPlayer(recording.videoUrl as string);
+      toast.success(`Opening recording: ${recording.name}`);
+      return;
+    }
+
+    // BBB published recording not available → play the AWS S3 copy inline.
+    if (!recording.recordId) {
+      toast.error('No video available for this recording');
+      return;
+    }
+    const s3PlayUrl = `/api/lms/recordings/${encodeURIComponent(recording.recordId)}/download?disposition=inline`;
+    openPlayer(s3PlayUrl);
+    toast.success(`Opening recording: ${recording.name}`);
   };
 
   // Handle downloading a recording (works for both manual and BBB recordings).
@@ -1735,6 +1757,12 @@ const StudentRecordingsTab: React.FC<{
                         {recording.name || 'Class Recording'}
                       </h3>
 
+                      {(recording as any).description && (
+                        <p className="text-xs text-gray-600 whitespace-pre-wrap">
+                          <span className="font-medium text-gray-700">Covered topics:</span> {(recording as any).description}
+                        </p>
+                      )}
+
                       <div className="space-y-1 text-sm text-gray-600">
                         <div className="flex items-center gap-2">
                           <Calendar className="h-4 w-4" />
@@ -1759,7 +1787,16 @@ const StudentRecordingsTab: React.FC<{
                           onClick={() => onPlayRecording(recording)}
                           className="flex-1"
                           variant="default"
-                          disabled={!recording.videoUrl}
+                          // Playable when there's a BBB URL, or for any BBB
+                          // recording that can fall back to its S3 copy.
+                          disabled={
+                            !recording.videoUrl &&
+                            !(
+                              recording.recordId &&
+                              recording.recordId !== 'Unknown' &&
+                              !recording.recordId.startsWith('manual-')
+                            )
+                          }
                         >
                           <PlayCircle className="h-4 w-4 mr-2" />
                           Watch

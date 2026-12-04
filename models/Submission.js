@@ -6,6 +6,7 @@ const submissionSchema = new mongoose.Schema({
   refId: { type: mongoose.Schema.Types.ObjectId, required: true }, // quizId or assignmentId
   fileUrl: String,
   fileName: String,
+  answerText: String, // Text answer when the student submits text instead of a file
   score: Number,
   maxMarks: Number,
   status: { type: String, default: 'pending' }, // 'pending', 'submitted', 'graded'

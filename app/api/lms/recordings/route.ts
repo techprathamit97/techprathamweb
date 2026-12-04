@@ -5,6 +5,7 @@ import { extractPlaybackInfo } from "@/utils/bbbRecordings";
 import { buildMeetingBatchIndex, groupRecordingsByBatch } from "@/utils/matchRecordingsToBatches";
 import { getManualRecordingsByBatch, mergeAndSort } from "@/utils/manualRecordings";
 import { applyRecordingTitles } from "@/utils/recordingTitles";
+import { upsertArchivedRecordings, getArchivedRecordingsNotIn } from "@/utils/archivedRecordings";
 const Batch = require("@/models/Batch");
 const ModuleClass = require("@/models/ModuleClass");
 // Registered so .populate('courseId') / .populate('trainerId') work — Mongoose
@@ -481,17 +482,56 @@ export async function GET(req: NextRequest) {
       meetingIndex
     );
 
-    const batchesWithRecordings = allBatches.map((batch: any) => ({
-      _id: batch._id.toString(),
-      batchName: batch.batchName,
-      batchCode: batch.batchCode,
-      courseName: batch.courseId?.title || 'N/A',
-      studentCount: (batch.studentIds || []).length,
-      timing: batch.timing || '',
-      startDate: batch.startDate,
-      endDate: batch.endDate,
-      recordings: byBatchId.get(batch._id.toString()) || []
-    }));
+    // Persist a snapshot of every live BBB recording (with the batch it was
+    // attributed to) so it survives deletion from the BBB publish directory and
+    // can still be played from its S3 backup. Then pull back any recordings BBB
+    // no longer returns but that we previously captured for a batch.
+    const recordIdToBatchId = new Map<string, string>();
+    for (const [bId, recs] of byBatchId) {
+      for (const rec of recs as any[]) {
+        if (rec.recordId) recordIdToBatchId.set(rec.recordId, bId);
+      }
+    }
+
+    try {
+      await upsertArchivedRecordings(allRecordings, recordIdToBatchId);
+    } catch (e) {
+      console.warn('Failed to upsert archived recordings:', e);
+    }
+
+    const liveRecordIds = allRecordings
+      .map((r: any) => r.recordId)
+      .filter((id: any) => id && id !== 'Unknown');
+
+    let archivedByBatch = new Map<string, any[]>();
+    try {
+      archivedByBatch = await getArchivedRecordingsNotIn(
+        liveRecordIds,
+        allBatches.map((b: any) => b._id.toString())
+      );
+    } catch (e) {
+      console.warn('Failed to load archived recordings:', e);
+    }
+
+    const batchesWithRecordings = allBatches.map((batch: any) => {
+      const batchId = batch._id.toString();
+      // Live BBB recordings + archived (deleted-from-BBB, S3-backed) ones.
+      const recordings = mergeAndSort(
+        byBatchId.get(batchId) || [],
+        archivedByBatch.get(batchId) || []
+      );
+      return {
+        _id: batchId,
+        batchName: batch.batchName,
+        batchCode: batch.batchCode,
+        courseName: batch.courseId?.title || 'N/A',
+        studentCount: (batch.studentIds || []).length,
+        timing: batch.timing || '',
+        startDate: batch.startDate,
+        endDate: batch.endDate,
+        recordings
+      };
+    });
 
     // Merge manually-uploaded (non-BBB) recordings into each batch. Admin sees
     // all of them (published or not); they sort by classDate into the series.

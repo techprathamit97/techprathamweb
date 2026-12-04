@@ -330,57 +330,7 @@ const TrainerProfile = () => {
             </CardContent>
           </Card>
 
-          {/* Professional Details */}
-          <Card className="border-gray-200 shadow-sm">
-            <CardHeader className="border-b border-gray-200">
-              <CardTitle className="text-gray-900 flex items-center gap-2">
-                <Briefcase className="h-5 w-5 text-blue-600" />
-                Professional Details
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6">
-              <div className="space-y-4">
-                <div>
-                  <Label className="text-gray-700">Salary</Label>
-                  <Input value={`₹${profileData.trainer.salary.toLocaleString()}`} disabled className="bg-gray-50" />
-                </div>
-                <div>
-                  <Label className="text-gray-700">Payment Mode</Label>
-                  <Input value={profileData.trainer.paymentMode} disabled className="bg-gray-50" />
-                </div>
-                <div>
-                  <Label className="text-gray-700">Status</Label>
-                  <div className="flex items-center gap-2">
-                    <Badge className={profileData.trainer.isActive ? 'bg-green-100 text-green-700 border-green-200' : 'bg-red-100 text-red-700 border-red-200'}>
-                      {profileData.trainer.isActive ? 'Active' : 'Inactive'}
-                    </Badge>
-                  </div>
-                </div>
-                <div>
-                  <Label className="text-gray-700">Joined Date</Label>
-                  <Input 
-                    value={new Date(profileData.trainer.joinedAt).toLocaleDateString('en-US', { 
-                      year: 'numeric', 
-                      month: 'long', 
-                      day: 'numeric' 
-                    })} 
-                    disabled 
-                    className="bg-gray-50" 
-                  />
-                </div>
-                <div>
-                  <Label className="text-gray-700">Expertise</Label>
-                  <div className="flex flex-wrap gap-2 mt-2">
-                    {profileData.trainer.expertise.map((skill, index) => (
-                      <Badge key={index} variant="outline" className="text-sm">
-                        {skill}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+         
         </div>
 
         {/* Bio and Links */}

@@ -53,6 +53,7 @@ interface Assignment {
     status: string;
     fileUrl?: string;
     fileName?: string;
+    answerText?: string;
   }>;
   createdAt: string;
 }
@@ -654,6 +655,14 @@ const TrainerAssignments = () => {
                                     )}
                                   </div>
                                 </div>
+
+                                {/* Student's text answer, if they submitted text */}
+                                {submission.answerText && (
+                                  <div className="mt-2 p-3 bg-white rounded-md border border-gray-200">
+                                    <p className="text-xs text-gray-500 mb-1">Text answer:</p>
+                                    <p className="text-sm text-gray-800 whitespace-pre-wrap">{submission.answerText}</p>
+                                  </div>
+                                )}
 
                                 {isGraded ? (
                                   submission.feedback ? (
