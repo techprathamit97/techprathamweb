@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
     // Calculate stats
     const totalStudents = batches.reduce((sum: number, batch: any) => sum + (batch.studentIds?.length || 0), 0);
     const completedStudents = 0; // You can implement completion logic later
-    const totalRevenue = totalStudents * 50000; // Example calculation
+    const totalRevenue = totalStudents * 1; // Example calculation
     const collectedRevenue = totalRevenue * 0.8; // 80% collected
     
     const profileData = {
@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
         linkedIn: trainer.linkedIn || '',
         github: trainer.github || '',
         portfolio: trainer.portfolio || '',
-        salary: trainer.salary || 50000,
+        salary: trainer.salary || 1,
         paymentMode: trainer.paymentMode || 'Monthly',
         isActive: trainer.isActive,
         joinedAt: trainer.createdAt,

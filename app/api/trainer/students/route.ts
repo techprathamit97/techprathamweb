@@ -67,8 +67,8 @@ export async function GET(req: NextRequest) {
           meetingLink: batch.meetingLink || ''
         }],
         invoices: [], // You can implement invoice logic later
-        totalAmount: 50000,
-        paidAmount: Math.floor(Math.random() * 50000),
+        totalAmount: 1,
+        paidAmount: Math.floor(Math.random() * 1),
         pendingAmount: 0,
         paymentStatus: Math.random() > 0.3 ? 'paid' : 'pending',
         quizScores: [],

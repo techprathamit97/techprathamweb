@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
     
     for (let i = 5; i >= 0; i--) {
       const date = new Date(currentDate.getFullYear(), currentDate.getMonth() - i, 1);
-      const baseSalary = trainer.salary || 50000;
+      const baseSalary = trainer.salary || 1;
       const performanceBonus = Math.floor(Math.random() * 10000);
       const deductions = Math.floor(Math.random() * 2000);
       const netSalary = baseSalary + performanceBonus - deductions;
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
         rating: trainer.rating || 4.5
       },
       currentSalary: {
-        baseSalary: trainer.salary || 50000,
+        baseSalary: trainer.salary || 1,
         currency: 'INR',
         paymentMode: trainer.paymentMode || 'Monthly',
         paymentMethod: 'Bank Transfer',
