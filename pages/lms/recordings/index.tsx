@@ -18,7 +18,9 @@ import {
   CheckCircle,
   Play,
   Edit,
-  Eye
+  Eye,
+  MoreHorizontal,
+  Copy
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -42,6 +44,11 @@ interface BBBRecording {
   sizeText: string;
   canDownload: boolean;
   status: string;
+  // Where the recording comes from, used to badge it and choose delete options:
+  //  - 'manual'     → uploaded (non-BBB), stored in S3, deleted via manual API
+  //  - 's3-archive' → deleted from BBB but kept in the S3 backup
+  //  - undefined    → a live BBB recording
+  source?: 'manual' | 's3-archive';
 }
 
 interface ParticipantDetail {
@@ -67,6 +74,12 @@ interface BatchInfo {
   recordings: BBBRecording[];
 }
 
+// Shared styles for the per-recording overflow (•••) menu items.
+const MENU_ITEM =
+  'w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 text-left';
+const MENU_ITEM_DANGER =
+  'w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50 text-left';
+
 const LMSRecordingsManagement = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedBatch, setSelectedBatch] = useState<string>('all');
@@ -81,6 +94,37 @@ const LMSRecordingsManagement = () => {
   // so a recording is never deleted from the wrong batch by mistake.
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  // What a confirmed delete removes:
+  //  - 'bbb'    → BBB server only (keeps the S3 backup; becomes an S3 archive)
+  //  - 'both'   → BBB server AND the S3 backup (permanent)
+  //  - 's3'     → the S3 backup only (for recordings already gone from BBB)
+  //  - 'manual' → an uploaded recording and its S3 file
+  const [deleteScope, setDeleteScope] = useState<'bbb' | 'both' | 's3' | 'manual'>('bbb');
+
+  // Which recording's overflow (•••) menu is currently open (by recordId).
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  // Open the delete modal for a recording with the given scope.
+  const openDelete = (recording: any, scope: 'bbb' | 'both' | 's3' | 'manual') => {
+    setDeleteTarget(recording);
+    setDeleteScope(scope);
+    setDeleteConfirmInput('');
+  };
+
+  // Copy a recording's meeting ID to the clipboard.
+  const handleCopyMeetingId = async (recording: any) => {
+    const meetingId = recording?.meetingId || '';
+    if (!meetingId) {
+      toast.error('No meeting ID for this recording');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(meetingId);
+      toast.success('Meeting ID copied');
+    } catch {
+      toast.error('Could not copy meeting ID');
+    }
+  };
 
   // Rename recording state
   const [renameTarget, setRenameTarget] = useState<any | null>(null);
@@ -373,15 +417,23 @@ const LMSRecordingsManagement = () => {
     try {
       let res: Response;
 
-      // Manual (uploaded) recordings have a `manual-<mongoId>` recordId. They
-      // are deleted via the manual API, which also removes the file from S3.
-      if (recordId.startsWith('manual-')) {
+      if (deleteScope === 'manual') {
+        // Manual (uploaded) recordings have a `manual-<mongoId>` recordId. They
+        // are deleted via the manual API, which also removes the file from S3.
         const manualId = recordId.replace(/^manual-/, '');
         res = await fetch(`/api/lms/recordings/manual?id=${encodeURIComponent(manualId)}`, {
           method: 'DELETE',
         });
+      } else if (deleteScope === 's3' || deleteScope === 'both') {
+        // Remove the S3 backup (and, for 'both', the BBB server copy too) so an
+        // unused recording is finally freed from storage.
+        res = await fetch(
+          `/api/lms/recordings/${encodeURIComponent(recordId)}?scope=${deleteScope}`,
+          { method: 'DELETE' }
+        );
       } else {
-        // BBB recordings are deleted through the BBB delete action.
+        // 'bbb' — delete from the BBB server only. The S3 backup is kept, so the
+        // recording stays listed as an S3 archive and can still be played.
         res = await fetch(`/api/lms/recordings/${recordId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -392,7 +444,11 @@ const LMSRecordingsManagement = () => {
       const data = await res.json();
 
       if (res.ok && data.success) {
-        toast.success(`Recording "${recordingName}" deleted successfully`);
+        toast.success(
+          data.message
+            ? `"${recordingName}": ${data.message}`
+            : `Recording "${recordingName}" deleted successfully`
+        );
         setDeleteTarget(null);
         setDeleteConfirmInput('');
         fetchAllRecordings();
@@ -528,13 +584,35 @@ const LMSRecordingsManagement = () => {
     toast.success(`Playing recording from backup: ${recording.name}`);
   };
 
-  // Get status badge component
+  // Get status badge component.
+  // The badge reflects where the recording comes from:
+  //  - Manual upload  → "Manual"
+  //  - S3 archive     → "S3 Archived" (deleted from BBB, kept in the S3 backup)
+  //  - Live BBB       → "BBB Published" / "Processing" / its raw state
   const getStatusBadge = (recording: BBBRecording) => {
+    if (recording.source === 'manual' || recording.recordId?.startsWith('manual-')) {
+      return (
+        <Badge className="bg-indigo-100 text-indigo-800">
+          <Video className="h-3 w-3 mr-1" />
+          Manual
+        </Badge>
+      );
+    }
+
+    if (recording.source === 's3-archive' || recording.state === 'archived') {
+      return (
+        <Badge className="bg-amber-100 text-amber-800">
+          <HardDrive className="h-3 w-3 mr-1" />
+          S3 Archived
+        </Badge>
+      );
+    }
+
     if (recording.published && recording.state === 'published') {
       return (
         <Badge className="bg-green-100 text-green-800">
           <CheckCircle className="h-3 w-3 mr-1" />
-          Published
+          BBB Published
         </Badge>
       );
     } else if (recording.state === 'processing') {
@@ -719,10 +797,26 @@ const LMSRecordingsManagement = () => {
               </div>
 
               <p className="text-sm text-gray-700">
-                You are about to permanently delete{' '}
-                <span className="font-semibold">&quot;{deleteTarget.name}&quot;</span>. This action
-                cannot be undone.
+                You are about to delete{' '}
+                <span className="font-semibold">&quot;{deleteTarget.name}&quot;</span>.
               </p>
+
+              <div className={`rounded-md p-3 border ${
+                deleteScope === 'bbb'
+                  ? 'bg-blue-50 border-blue-200'
+                  : 'bg-amber-50 border-amber-200'
+              }`}>
+                <p className={`text-sm ${deleteScope === 'bbb' ? 'text-blue-800' : 'text-amber-800'}`}>
+                  {deleteScope === 'bbb' &&
+                    'Removes this recording from the BBB server only. The S3 backup is kept, so it will still be listed as an S3 archive and can be played.'}
+                  {deleteScope === 'both' &&
+                    'Permanently removes this recording from the BBB server AND its S3 backup. This cannot be undone.'}
+                  {deleteScope === 's3' &&
+                    'Permanently removes this recording from its S3 backup. This cannot be undone.'}
+                  {deleteScope === 'manual' &&
+                    'Permanently removes this uploaded recording and its file from storage. This cannot be undone.'}
+                </p>
+              </div>
 
               <div className="bg-red-50 border border-red-200 rounded-md p-3">
                 <p className="text-sm text-red-800">
@@ -1314,38 +1408,127 @@ const LMSRecordingsManagement = () => {
                           </Button>
                         )}
                         
+                        {/* Quick inline download; every other action lives in
+                            the ••• overflow menu. */}
                         {recording.canDownload && (
-                          <Button
+                          <button
                             onClick={() => handleDownloadRecording(recording)}
-                            size="sm"
-                            variant="outline"
+                            className="p-2 rounded-md text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition-colors"
+                            title="Download recording"
                           >
-                            <Download className="h-4 w-4 mr-1" />
-                            Download
-                          </Button>
+                            <Download className="h-4 w-4" />
+                          </button>
                         )}
-                        
-                        <Button
-                          onClick={() => { setRenameTarget(recording); setRenameInput(recording.name || ''); setDescriptionInput(recording.description || ''); }}
-                          size="sm"
-                          variant="outline"
-                          title="Rename recording"
-                        >
-                          <Edit className="h-4 w-4" />
-                        </Button>
 
-                        <Button
-                          onClick={() => { setDeleteTarget(recording); setDeleteConfirmInput(''); }}
-                          size="sm"
-                          variant="destructive"
-                          disabled={deletingRecording === recording.recordId}
-                        >
-                          {deletingRecording === recording.recordId ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-4 w-4" />
+                        {/* Overflow (•••) menu: edit, participants, copy, delete. */}
+                        <div className="relative">
+                          <button
+                            onClick={() =>
+                              setOpenMenuId(openMenuId === recording.recordId ? null : recording.recordId)
+                            }
+                            className="p-2 rounded-md text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition-colors"
+                            title="More actions"
+                            disabled={deletingRecording === recording.recordId}
+                          >
+                            {deletingRecording === recording.recordId ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <MoreHorizontal className="h-4 w-4" />
+                            )}
+                          </button>
+
+                          {openMenuId === recording.recordId && (
+                            <>
+                              {/* Click-away backdrop closes the menu. */}
+                              <div
+                                className="fixed inset-0 z-40"
+                                onClick={() => setOpenMenuId(null)}
+                              />
+                              <div className="absolute right-0 top-full mt-1 z-50 w-56 bg-white border border-gray-200 rounded-md shadow-lg py-1">
+                                {recording.canDownload && (
+                                  <button
+                                    className={MENU_ITEM}
+                                    onClick={() => { setOpenMenuId(null); handleDownloadRecording(recording); }}
+                                  >
+                                    <Download className="h-4 w-4" />
+                                    Download
+                                  </button>
+                                )}
+                                <button
+                                  className={MENU_ITEM}
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setRenameTarget(recording);
+                                    setRenameInput(recording.name || '');
+                                    setDescriptionInput(recording.description || '');
+                                  }}
+                                >
+                                  <Edit className="h-4 w-4" />
+                                  Edit details
+                                </button>
+                                <button
+                                  className={MENU_ITEM}
+                                  onClick={() => { setOpenMenuId(null); handleShowParticipants(recording); }}
+                                >
+                                  <Eye className="h-4 w-4" />
+                                  View participants
+                                </button>
+                                <button
+                                  className={MENU_ITEM}
+                                  onClick={() => { setOpenMenuId(null); handleCopyMeetingId(recording); }}
+                                >
+                                  <Copy className="h-4 w-4" />
+                                  Copy meeting ID
+                                </button>
+
+                                <div className="my-1 border-t border-gray-100" />
+
+                                {/* Delete options depend on where the recording
+                                    lives. Manual + S3-archive recordings have a
+                                    single S3-backed copy, so only "Delete
+                                    everywhere". A live BBB recording has both a
+                                    BBB copy and an S3 backup, so it also offers
+                                    "Delete from BBB" (keeps the S3 backup). */}
+                                {(recording.source === 'manual' ||
+                                  recording.recordId?.startsWith('manual-')) ? (
+                                  <button
+                                    className={MENU_ITEM_DANGER}
+                                    onClick={() => { setOpenMenuId(null); openDelete(recording, 'manual'); }}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                    Delete everywhere
+                                  </button>
+                                ) : (recording.source === 's3-archive' ||
+                                    recording.state === 'archived') ? (
+                                  <button
+                                    className={MENU_ITEM_DANGER}
+                                    onClick={() => { setOpenMenuId(null); openDelete(recording, 's3'); }}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                    Delete everywhere
+                                  </button>
+                                ) : (
+                                  <>
+                                    <button
+                                      className={MENU_ITEM_DANGER}
+                                      onClick={() => { setOpenMenuId(null); openDelete(recording, 'bbb'); }}
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                      Delete from BBB
+                                    </button>
+                                    <button
+                                      className={MENU_ITEM_DANGER}
+                                      onClick={() => { setOpenMenuId(null); openDelete(recording, 'both'); }}
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                      Delete everywhere
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </>
                           )}
-                        </Button>
+                        </div>
                       </div>
                     </div>
                   </div>

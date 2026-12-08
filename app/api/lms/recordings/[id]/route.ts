@@ -1,5 +1,73 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRecordings, publishRecording, deleteRecording } from '@/lib/bigbluebutton';
+import {
+  S3Client,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
+} from '@aws-sdk/client-s3';
+import { connectMongo } from '@/utils/mongodb';
+
+const S3_BUCKET = process.env.LMS_VIDEO_S3_BUCKET || '';
+const S3_REGION = process.env.LMS_VIDEO_S3_REGION || 'ap-south-1';
+
+const s3Client = new S3Client({
+  region: S3_REGION,
+  credentials: {
+    accessKeyId: process.env.LMS_VIDEO_S3_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.LMS_VIDEO_S3_SECRET_ACCESS_KEY || '',
+  },
+});
+
+/**
+ * Deletes every S3 object under bbb-recordings/<recordId>/ (the worker writes
+ * recording.mp4 there, but we remove the whole folder to be thorough). Returns
+ * how many objects were removed. Best-effort: never throws.
+ */
+async function deleteBbbRecordingFromS3(recordId: string): Promise<number> {
+  if (!S3_BUCKET) return 0;
+  const prefix = `bbb-recordings/${recordId}/`;
+  let removed = 0;
+  try {
+    let continuationToken: string | undefined;
+    do {
+      const listed = await s3Client.send(
+        new ListObjectsV2Command({
+          Bucket: S3_BUCKET,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        })
+      );
+      const keys = (listed.Contents || [])
+        .map((o) => o.Key)
+        .filter((k): k is string => Boolean(k));
+
+      if (keys.length > 0) {
+        await s3Client.send(
+          new DeleteObjectsCommand({
+            Bucket: S3_BUCKET,
+            Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true },
+          })
+        );
+        removed += keys.length;
+      }
+      continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
+    } while (continuationToken);
+  } catch (listErr) {
+    // Listing/bulk delete can fail if the bucket policy only allows single-object
+    // deletes. Fall back to deleting the known recording.mp4 object directly.
+    console.warn('S3 folder delete failed, trying single-object delete:', recordId);
+    try {
+      await s3Client.send(
+        new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: `${prefix}recording.mp4` })
+      );
+      removed += 1;
+    } catch (objErr) {
+      console.warn('S3 single-object delete also failed (continuing):', recordId);
+    }
+  }
+  return removed;
+}
 
 // GET /api/lms/recordings/[id] - Get recording details
 export async function GET(
@@ -132,6 +200,108 @@ export async function PUT(
     console.error('Update recording error:', error);
     return NextResponse.json(
       { error: 'Failed to update recording', message: error.message },
+      { status: 500 }
+    );
+  }
+}
+
+// DELETE /api/lms/recordings/[id]?scope=s3|both
+//
+// Removes the AWS S3 backup of a BBB recording and its ArchivedRecording row, so
+// an unused recording can finally be freed from storage (the existing PUT
+// action=delete only removes the recording from the BBB server and leaves the S3
+// copy behind, where it could not be deleted).
+//
+//   scope=s3   → delete only the S3 backup + the archived snapshot. Use for
+//                recordings already removed from BBB (S3 archive entries).
+//   scope=both → also delete the recording from the BBB server first, so a live
+//                recording is removed everywhere in one action.
+//
+// Manual (uploaded) recordings are NOT handled here — they are deleted through
+// /api/lms/recordings/manual, which owns their own S3 object.
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await params;
+
+    if (!id || id === 'Unknown') {
+      return NextResponse.json(
+        { success: false, error: 'A valid recording ID is required' },
+        { status: 400 }
+      );
+    }
+
+    if (id.startsWith('manual-')) {
+      return NextResponse.json(
+        { success: false, error: 'Manual recordings are deleted via /api/lms/recordings/manual' },
+        { status: 400 }
+      );
+    }
+
+    if (
+      !S3_BUCKET ||
+      !process.env.LMS_VIDEO_S3_ACCESS_KEY_ID ||
+      !process.env.LMS_VIDEO_S3_SECRET_ACCESS_KEY
+    ) {
+      return NextResponse.json(
+        { success: false, error: 'Recording storage (S3) is not configured' },
+        { status: 500 }
+      );
+    }
+
+    const scope = new URL(req.url).searchParams.get('scope') === 'both' ? 'both' : 's3';
+
+    let bbbDeleted: boolean | null = null;
+    let bbbError: string | null = null;
+
+    // scope=both → remove from the BBB server first.
+    if (scope === 'both') {
+      try {
+        await deleteRecording(id);
+        bbbDeleted = true;
+      } catch (e: any) {
+        bbbDeleted = false;
+        bbbError = e?.message || 'BBB deletion failed';
+        console.warn('BBB deletion failed during delete-both (continuing with S3):', id, bbbError);
+      }
+    }
+
+    // Remove the S3 backup objects.
+    const s3ObjectsRemoved = await deleteBbbRecordingFromS3(id);
+
+    // Remove the archived snapshot so the recording stops being re-listed.
+    let archiveRemoved = false;
+    try {
+      await connectMongo();
+      const ArchivedRecording = require('@/models/ArchivedRecording');
+      const result = await ArchivedRecording.deleteOne({ recordId: id });
+      archiveRemoved = (result?.deletedCount || 0) > 0;
+    } catch (dbErr) {
+      console.warn('Failed to delete ArchivedRecording row (continuing):', id);
+    }
+
+    const message =
+      scope === 'both'
+        ? bbbDeleted
+          ? 'Recording deleted from BBB and S3'
+          : `Removed from S3, but BBB deletion failed${bbbError ? `: ${bbbError}` : ''}`
+        : 'Recording deleted from S3';
+
+    return NextResponse.json({
+      success: true,
+      scope,
+      message,
+      bbbDeleted,
+      bbbError,
+      s3ObjectsRemoved,
+      archiveRemoved,
+    });
+  } catch (error: any) {
+    console.error('Delete recording (S3) error:', error);
+    return NextResponse.json(
+      { success: false, error: 'Failed to delete recording', message: error?.message },
       { status: 500 }
     );
   }
