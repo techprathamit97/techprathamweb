@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectMongo } from '@/utils/mongodb';
 const Student = require('@/models/Student');
+const Batch = require('@/models/Batch');
 
 // GET - Check student restriction status
 export async function GET(req: NextRequest) {
@@ -142,6 +143,13 @@ export async function DELETE(req: NextRequest) {
         { status: 404 }
       );
     }
+
+    // Remove this student's id from every batch so enrolled counts stay
+    // accurate and no orphaned ids are left behind.
+    await Batch.updateMany(
+      { studentIds: studentId },
+      { $pull: { studentIds: studentId } }
+    );
 
     return NextResponse.json({
       success: true,
